@@ -51,3 +51,21 @@ from the samples table according to your retention policy.
 
 Run `uv sync --locked && uv run pytest -q` with DATABASE_URL pointing
 to a disposable PostgreSQL database. Tests create tables and insert samples.
+
+## Notifications
+
+Export RULES as JSON, for example
+`[{"host":"edge-1","metric":"cpu","threshold":90,"samples":3}]`.
+Supported metrics are cpu, ram, swap and disk. Set WEBHOOK_URL to a trusted
+HTTPS endpoint and/or SMTP_HOST, SMTP_USER, SMTP_PASSWORD, MAIL_FROM and
+MAIL_TO for implicit TLS on port 465. Run
+`docker compose --profile alerts up -d --build` with the database and API
+variables above. Keep a single worker. Restrict outbound network access.
+
+Rules count consecutive samples at or above the threshold. A lower value
+recovers immediately. Missing samples do not count or trigger a separate
+outage alert. New or changed rules replay retained history. Pending deliveries
+survive restart and rule removal. Inspect deliveries for attempts and due
+time. Failures retry from 10 seconds up to hourly in order per rule and
+channel. Delivery is at least once. Deduplicate by rule, sample_id and state.
+Monitor queue growth during provider outages.
