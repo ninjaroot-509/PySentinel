@@ -2,3 +2,4 @@
 !api.py
 !pyproject.toml
 !uv.lock
+!alerts.py
