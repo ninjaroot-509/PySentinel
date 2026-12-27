@@ -19,12 +19,18 @@ services:
       DATABASE_URL: postgresql://postgres:${DB_PASSWORD}@db/postgres
       AGENTS: ${AGENTS:?set AGENTS}
       OPERATOR_TOKEN: ${OPERATOR_TOKEN:?set OPERATOR_TOKEN}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/openapi.json', timeout=2)"]
+      interval: 3s
+      retries: 15
     ports: ["127.0.0.1:8000:8000"]
   alerts:
     profiles: [alerts]
     build: .
     restart: unless-stopped
-    depends_on: [api]
+    depends_on:
+      api:
+        condition: service_healthy
     command: [".venv/bin/python", "alerts.py"]
     environment:
       DATABASE_URL: postgresql://postgres:${DB_PASSWORD}@db/postgres

@@ -8,8 +8,8 @@ OPERATOR_TOKEN=$(openssl rand -hex 32)
 AGENT_TOKEN=$(openssl rand -hex 32)
 AGENTS=$(printf '{"ci":"%s"}' "$AGENT_TOKEN")
 trap 'docker compose down --volumes' EXIT
-docker compose up -d --build
-curl -fsS --retry 15 --retry-connrefused --retry-delay 2 http://127.0.0.1:8000/openapi.json >/dev/null
+docker compose up -d --build --wait --wait-timeout 90
+curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null
 uv run python - <<'PY'
 import os
 import agent
