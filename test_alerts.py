@@ -1,0 +1,77 @@
+import json
+import os
+import secrets
+from unittest.mock import MagicMock
+
+import httpx
+import psycopg
+from fastapi.testclient import TestClient
+
+import alerts
+from api import app
+
+
+def test_alert_lifecycle(monkeypatch):
+    host = secrets.token_hex(6)
+    key = secrets.token_hex(32)
+    monkeypatch.setenv("AGENTS", json.dumps({host: key}))
+    monkeypatch.setenv("OPERATOR_TOKEN", secrets.token_hex(32))
+    rule = alerts.Rule(host=host, metric="ram", threshold=85, samples=2)
+    channels = ["webhook", "email"]
+    calls = []
+
+    def deliver(channel, event):
+        if channel == "webhook" and not calls:
+            raise httpx.ConnectError("unavailable")
+        calls.append((channel, event["state"]))
+
+    monkeypatch.setattr(alerts, "send", deliver)
+    with TestClient(app) as client, psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        alerts.setup(db)
+        for ram in [90, 10, 85, 95, 96, 20]:
+            response = client.post(
+                "/api/samples",
+                headers={"Authorization": "Bearer " + key},
+                json=dict(
+                    cpu=1,
+                    ram=ram,
+                    swap=0,
+                    disk=20,
+                    tx=1,
+                    rx=1,
+                    services=None,
+                    processes=[],
+                ),
+            )
+            assert response.status_code == 201
+            alerts.evaluate(db, rule, channels)
+        alerts.evaluate(db, rule, channels)
+        while alerts.dispatch(db, channels):
+            pass
+        assert calls == [("email", "firing"), ("email", "recovered")]
+        db.execute(
+            "UPDATE deliveries SET due=now() WHERE rule=%s", (rule.model_dump_json(),)
+        )
+        while alerts.dispatch(db, channels):
+            pass
+        assert calls[2:] == [("webhook", "firing"), ("webhook", "recovered")]
+        db.rollback()
+
+
+def test_transports(monkeypatch):
+    for k in ("SMTP_USER", "SMTP_PASSWORD", "SMTP_HOST", "MAIL_FROM", "MAIL_TO"):
+        monkeypatch.setenv(k, "test@example.invalid")
+    monkeypatch.setenv("WEBHOOK_URL", "https://example.invalid")
+    smtp = MagicMock()
+    stream = MagicMock()
+    monkeypatch.setattr(alerts.smtplib, "SMTP_SSL", smtp)
+    monkeypatch.setattr(alerts.httpx, "stream", stream)
+    event = dict(
+        host="edge", metric="cpu", state="firing", time="now", value=99, threshold=95
+    )
+    alerts.send("email", event)
+    smtp.return_value.__enter__.return_value.send_message.assert_called_once()
+    alerts.send("webhook", event)
+    stream.assert_called_once_with(
+        "POST", "https://example.invalid", json=event, timeout=8
+    )
