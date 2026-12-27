@@ -20,5 +20,20 @@ services:
       AGENTS: ${AGENTS:?set AGENTS}
       OPERATOR_TOKEN: ${OPERATOR_TOKEN:?set OPERATOR_TOKEN}
     ports: ["127.0.0.1:8000:8000"]
+  alerts:
+    profiles: [alerts]
+    build: .
+    restart: unless-stopped
+    depends_on: [api]
+    command: [".venv/bin/python", "alerts.py"]
+    environment:
+      DATABASE_URL: postgresql://postgres:${DB_PASSWORD}@db/postgres
+      RULES:
+      WEBHOOK_URL:
+      SMTP_HOST:
+      SMTP_USER:
+      SMTP_PASSWORD:
+      MAIL_FROM:
+      MAIL_TO:
 volumes:
   metrics:
