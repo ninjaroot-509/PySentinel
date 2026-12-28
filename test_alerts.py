@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import psycopg
+import pytest
 from fastapi.testclient import TestClient
 
 import alerts
@@ -133,3 +134,58 @@ def test_pending_delivery_survives_worker_restart(monkeypatch):
         assert db.execute(
             "SELECT count(*) FROM deliveries WHERE rule=%s", (rule.model_dump_json(),)
         ).fetchone() == (0,)
+
+
+def test_alert_evaluation_rolls_back_when_delivery_insert_fails(monkeypatch):
+    host = secrets.token_hex(6)
+    key = secrets.token_hex(32)
+    monkeypatch.setenv("AGENTS", json.dumps({host: key}))
+    monkeypatch.setenv("OPERATOR_TOKEN", secrets.token_hex(32))
+    rule = alerts.Rule(host=host, metric="ram", threshold=85, samples=1)
+
+    class FailingConnection:
+        def __init__(self, db):
+            self.db = db
+            self.inserts = 0
+
+        def transaction(self):
+            return self.db.transaction()
+
+        def execute(self, sql, *args):
+            if "INSERT INTO deliveries" in sql:
+                self.inserts += 1
+                if self.inserts == 2:
+                    raise RuntimeError("simulated delivery insert failure")
+            return self.db.execute(sql, *args)
+
+    with (
+        TestClient(app) as client,
+        psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db,
+    ):
+        alerts.setup(db)
+        response = client.post(
+            "/api/samples",
+            headers={"Authorization": "Bearer " + key},
+            json=dict(
+                cpu=1, ram=90, swap=0, disk=20, rx=0, tx=0, processes=[], services=None
+            ),
+        )
+        assert response.status_code == 201
+        with pytest.raises(RuntimeError, match="simulated delivery insert failure"):
+            alerts.evaluate(FailingConnection(db), rule, ["webhook", "email"])
+        assert db.execute(
+            "SELECT count(*) FROM alert_state WHERE rule=%s", (rule.model_dump_json(),)
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT count(*) FROM deliveries WHERE rule=%s", (rule.model_dump_json(),)
+        ).fetchone() == (0,)
+        alerts.evaluate(db, rule, ["webhook", "email"])
+        rows = db.execute(
+            "SELECT channel, payload->>'state' FROM deliveries WHERE rule=%s ORDER BY id",
+            (rule.model_dump_json(),),
+        ).fetchall()
+        assert rows == [("webhook", "firing"), ("email", "firing")]
+        alerts.evaluate(db, rule, ["webhook", "email"])
+        assert db.execute(
+            "SELECT count(*) FROM deliveries WHERE rule=%s", (rule.model_dump_json(),)
+        ).fetchone() == (2,)
