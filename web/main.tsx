@@ -10,6 +10,7 @@ import {
   Server,
 } from "lucide-react";
 import "./style.css";
+import { connectStream } from "./stream";
 
 export type Sample = {
   id: number;
@@ -144,39 +145,18 @@ function Stream({ host, token }: { host: string; token: string }) {
   const [status, update] = useState("Connecting");
   const [now, tick] = useState(Date.now());
   useEffect(() => {
-    let stopped = false,
-      timer: number,
-      socket: WebSocket;
-    function connect() {
-      socket = new WebSocket(
-        (location.protocol === "https:" ? "wss://" : "ws://") +
-          location.host +
-          "/api/live/" +
-          host,
-      );
-      socket.onopen = () => socket.send(token);
-      socket.onmessage = (e) => {
-        const row = JSON.parse(e.data);
+    const disconnect = connectStream(
+      host,
+      token,
+      (row) => {
         set((prev) => append(prev, row));
-        update("Live");
-      };
-      socket.onclose = (e) => {
-        if (stopped) return;
-        if (e.code === 1008) {
-          update("Access denied");
-          return;
-        }
-        update("Reconnecting");
-        timer = window.setTimeout(connect, 3000);
-      };
-    }
-    connect();
+      },
+      update,
+    );
     const clock = setInterval(() => tick(Date.now()), 5000);
     return () => {
-      stopped = true;
-      clearTimeout(timer);
+      disconnect();
       clearInterval(clock);
-      socket.close();
     };
   }, [host, token]);
   const last = rows.at(-1);
