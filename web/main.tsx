@@ -175,7 +175,7 @@ function Stream({ host, token }: { host: string; token: string }) {
   );
 }
 
-function App() {
+export function App() {
   const [session, login] = useState<{ token: string; hosts: string[] }>();
   const [host, choose] = useState("");
   const [error, show] = useState("");
