@@ -106,14 +106,13 @@ async def fetch(host, after=0):
     if host not in app.state.agents:
         raise HTTPException(404)
     async with app.state.pool.connection() as db:
-        rows = await (
-            await db.execute(
-                """SELECT id,ts,data FROM samples WHERE host=%s AND id>%s
-            ORDER BY id DESC LIMIT 360""",
-                (host, after),
-            )
-        ).fetchall()
-    return [dict(id=i, ts=t.isoformat(), **data) for i, t, data in reversed(rows)]
+        query = "SELECT id,ts,data FROM samples WHERE host=%s AND id>%s " + (
+            "ORDER BY id ASC LIMIT 360" if after else "ORDER BY id DESC LIMIT 360"
+        )
+        rows = await (await db.execute(query, (host, after))).fetchall()
+    if not after:
+        rows.reverse()
+    return [dict(id=i, ts=t.isoformat(), **data) for i, t, data in rows]
 
 
 @app.get("/api/history/{host}", dependencies=[Depends(operator)])

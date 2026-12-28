@@ -1,12 +1,16 @@
+import asyncio
 import json
+import os
 import secrets
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from starlette.websockets import WebSocketDisconnect
 
 import agent
-from api import Sample, app
+from api import Sample, app, fetch
 
 
 def auth(key):
@@ -63,3 +67,27 @@ def test_pipeline(monkeypatch):
             assert [ws.receive_json(), ws.receive_json()] == rows
             c.post("/api/samples", headers=auth(key), json=dict(data, cpu=80))
             assert ws.receive_json()["cpu"] == 80
+
+
+def test_live_cursor_preserves_all_buffered_samples(monkeypatch):
+    host = secrets.token_hex(5)
+    monkeypatch.setenv("OPERATOR_TOKEN", secrets.token_hex(32))
+    monkeypatch.setenv("AGENTS", json.dumps({host: secrets.token_hex(32)}))
+    sample = dict(cpu=1, ram=2, swap=0, disk=3, rx=0, tx=0, processes=[], services=None)
+    with (
+        TestClient(app),
+        psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db,
+    ):
+        ids = [
+            db.execute(
+                "INSERT INTO samples(host,data) VALUES (%s,%s) RETURNING id",
+                (host, Jsonb(sample)),
+            ).fetchone()[0]
+            for _ in range(722)
+        ]
+        initial = asyncio.run(fetch(host))
+        assert [row["id"] for row in initial] == ids[-360:]
+        first = asyncio.run(fetch(host, ids[0]))
+        second = asyncio.run(fetch(host, first[-1]["id"]))
+        third = asyncio.run(fetch(host, second[-1]["id"]))
+        assert [row["id"] for row in first + second + third] == ids[1:]
