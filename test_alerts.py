@@ -75,3 +75,61 @@ def test_transports(monkeypatch):
     stream.assert_called_once_with(
         "POST", "https://example.invalid", json=event, timeout=8
     )
+
+
+def test_pending_delivery_survives_worker_restart(monkeypatch):
+    host = secrets.token_hex(6)
+    key = secrets.token_hex(32)
+    monkeypatch.setenv("AGENTS", json.dumps({host: key}))
+    monkeypatch.setenv("OPERATOR_TOKEN", secrets.token_hex(32))
+    rule = alerts.Rule(host=host, metric="ram", threshold=85, samples=1)
+    events = []
+
+    def fail(channel, event):
+        raise httpx.ConnectError("unavailable")
+
+    monkeypatch.setattr(alerts, "send", fail)
+    with (
+        TestClient(app) as client,
+        psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db,
+    ):
+        alerts.setup(db)
+        for ram in (90, 20):
+            response = client.post(
+                "/api/samples",
+                headers={"Authorization": "Bearer " + key},
+                json=dict(
+                    cpu=1,
+                    ram=ram,
+                    swap=0,
+                    disk=20,
+                    tx=1,
+                    rx=1,
+                    services=None,
+                    processes=[],
+                ),
+            )
+            assert response.status_code == 201
+        alerts.evaluate(db, rule, ["webhook"])
+        assert alerts.dispatch(db, ["webhook"])
+        assert db.execute(
+            "SELECT attempts FROM deliveries WHERE rule=%s ORDER BY id",
+            (rule.model_dump_json(),),
+        ).fetchall() == [(1,), (0,)]
+
+    monkeypatch.setattr(
+        alerts, "send", lambda channel, event: events.append(event["state"])
+    )
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        alerts.setup(db)
+        alerts.evaluate(db, rule, ["webhook"])
+        assert not alerts.dispatch(db, ["webhook"])
+        db.execute(
+            "UPDATE deliveries SET due=now() WHERE rule=%s", (rule.model_dump_json(),)
+        )
+        while alerts.dispatch(db, ["webhook"]):
+            pass
+        assert events == ["firing", "recovered"]
+        assert db.execute(
+            "SELECT count(*) FROM deliveries WHERE rule=%s", (rule.model_dump_json(),)
+        ).fetchone() == (0,)
