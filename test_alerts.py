@@ -189,3 +189,46 @@ def test_alert_evaluation_rolls_back_when_delivery_insert_fails(monkeypatch):
         assert db.execute(
             "SELECT count(*) FROM deliveries WHERE rule=%s", (rule.model_dump_json(),)
         ).fetchone() == (2,)
+
+
+def test_webhook_retry_schedule_with_controlled_clock(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    host = secrets.token_hex(6)
+    rule = alerts.Rule(host=host, metric="ram", threshold=85, samples=1)
+    key = rule.model_dump_json()
+    start = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    calls = []
+
+    def webhook(channel, event):
+        calls.append(event["state"])
+        if len(calls) <= 10:
+            raise httpx.ConnectError("simulated outage")
+
+    monkeypatch.setattr(alerts, "send", webhook)
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        alerts.setup(db)
+        db.execute("DELETE FROM deliveries")
+        db.execute(
+            "INSERT INTO deliveries(rule,channel,payload,due) VALUES (%s,%s,%s,%s)",
+            (key, "webhook", psycopg.types.json.Jsonb({"state": "firing"}), start),
+        )
+        now = start
+        for attempt, delay in enumerate(
+            [10, 20, 40, 80, 160, 320, 640, 1280, 2560, 3600], 1
+        ):
+            assert alerts.dispatch(db, ["webhook"], now=now)
+            attempts, due = db.execute(
+                "SELECT attempts,due FROM deliveries WHERE rule=%s", (key,)
+            ).fetchone()
+            assert attempts == attempt
+            assert due == now + timedelta(seconds=delay)
+            assert not alerts.dispatch(
+                db, ["webhook"], now=due - timedelta(microseconds=1)
+            )
+            now = due
+        assert alerts.dispatch(db, ["webhook"], now=now)
+        assert calls == ["firing"] * 11
+        assert db.execute(
+            "SELECT count(*) FROM deliveries WHERE rule=%s", (key,)
+        ).fetchone() == (0,)
