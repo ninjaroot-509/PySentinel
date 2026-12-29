@@ -91,3 +91,33 @@ def test_live_cursor_preserves_all_buffered_samples(monkeypatch):
         second = asyncio.run(fetch(host, first[-1]["id"]))
         third = asyncio.run(fetch(host, second[-1]["id"]))
         assert [row["id"] for row in first + second + third] == ids[1:]
+
+
+def test_live_reconnect_resumes_more_than_one_page(monkeypatch):
+    host = secrets.token_hex(5)
+    op = secrets.token_hex(32)
+    monkeypatch.setenv("OPERATOR_TOKEN", op)
+    monkeypatch.setenv("AGENTS", json.dumps({host: secrets.token_hex(32)}))
+    sample = dict(cpu=1, ram=2, swap=0, disk=3, rx=0, tx=0, processes=[], services=None)
+    with (
+        TestClient(app) as client,
+        psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db,
+    ):
+        first = db.execute(
+            "INSERT INTO samples(host,data) VALUES (%s,%s) RETURNING id",
+            (host, Jsonb(sample)),
+        ).fetchone()[0]
+        with client.websocket_connect("/api/live/" + host) as ws:
+            ws.send_text(op)
+            assert ws.receive_json()["id"] == first
+        ids = [
+            db.execute(
+                "INSERT INTO samples(host,data) VALUES (%s,%s) RETURNING id",
+                (host, Jsonb(sample)),
+            ).fetchone()[0]
+            for _ in range(361)
+        ]
+        with client.websocket_connect(f"/api/live/{host}?after={first}") as ws:
+            ws.send_text(op)
+            assert ws.receive_json()["id"] == ids[0]
+            assert [ws.receive_json()["id"] for _ in range(360)] == ids[1:]

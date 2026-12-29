@@ -46,7 +46,9 @@ superuser. Provision a restricted schema owner before deployment.
 CPU, RAM, swap and root disk are percentages. RX/TX are cumulative bytes.
 Every ~10 seconds the agent sends the top 25 processes by resident bytes
 and up to 1000 service states (null when unavailable). History returns 360
-samples. Storage rolls over at 8640 per host. Remove retired hosts manually
+samples. On reconnect the dashboard resumes after its last received sample;
+it cannot recover samples already removed by retention. Storage rolls over at
+8640 per host. Remove retired hosts manually
 from the samples table according to your retention policy.
 
 Run `uv sync --locked && uv run pytest -q` with DATABASE_URL pointing
