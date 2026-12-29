@@ -5,6 +5,7 @@ export function connectStream(
   token: string,
   onSample: (sample: Sample) => void,
   onStatus: (status: string) => void,
+  onGap: () => void = () => {},
 ) {
   let stopped = false,
     timer: number,
@@ -16,11 +17,15 @@ export function connectStream(
         location.host +
         "/api/live/" +
         host +
-        (last ? "?after=" + last : ""),
+        "?gap_notice=true" + (last ? "&after=" + last : ""),
     );
     socket.onopen = () => socket.send(token);
     socket.onmessage = (e) => {
-      const sample: Sample = JSON.parse(e.data);
+      const sample = JSON.parse(e.data);
+      if (sample.type === "retention_gap") {
+        onGap();
+        return;
+      }
       onSample(sample);
       last = Math.max(last, sample.id);
       onStatus("Live");

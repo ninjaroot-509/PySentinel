@@ -65,6 +65,9 @@ async def lifespan(app):
             await db.execute(
                 "CREATE INDEX IF NOT EXISTS host_samples ON samples(host,id DESC)"
             )
+            await db.execute(
+                "CREATE TABLE IF NOT EXISTS retention_watermarks (host text PRIMARY KEY, last_deleted bigint NOT NULL)"
+            )
         yield
 
 
@@ -97,9 +100,15 @@ async def ingest(sample: Sample, host=Depends(identify)):
             (host, Jsonb(sample.model_dump())),
         )
         await db.execute(
-            """DELETE FROM samples WHERE host=%s AND id <=
-            (SELECT id FROM samples WHERE host=%s ORDER BY id DESC OFFSET 8640 LIMIT 1)""",
-            (host, host),
+            """WITH deleted AS (
+                DELETE FROM samples WHERE host=%s AND id <=
+                (SELECT id FROM samples WHERE host=%s ORDER BY id DESC OFFSET 8640 LIMIT 1)
+                RETURNING id
+            ) INSERT INTO retention_watermarks(host,last_deleted)
+              SELECT %s, max(id) FROM deleted HAVING count(*) > 0
+              ON CONFLICT (host) DO UPDATE SET last_deleted =
+              greatest(retention_watermarks.last_deleted, excluded.last_deleted)""",
+            (host, host, host),
         )
     return {"host": host}
 
@@ -109,17 +118,30 @@ async def hosts():
     return sorted(app.state.agents)
 
 
-async def fetch(host, after=0):
+async def fetch(host, after=0, with_gap=False):
     if host not in app.state.agents:
         raise HTTPException(404)
     async with app.state.pool.connection() as db:
+        if with_gap:
+            await db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (host,))
+            watermark = await (
+                await db.execute(
+                    "SELECT last_deleted FROM retention_watermarks WHERE host=%s",
+                    (host,),
+                )
+            ).fetchone()
         query = "SELECT id,ts,data FROM samples WHERE host=%s AND id>%s " + (
             "ORDER BY id ASC LIMIT 360" if after else "ORDER BY id DESC LIMIT 360"
         )
         rows = await (await db.execute(query, (host, after))).fetchall()
     if not after:
         rows.reverse()
-    return [dict(id=i, ts=t.isoformat(), **data) for i, t, data in rows]
+    samples = [dict(id=i, ts=t.isoformat(), **data) for i, t, data in rows]
+    return (
+        (samples, watermark[0] if watermark and after and watermark[0] > after else 0)
+        if with_gap
+        else samples
+    )
 
 
 @app.get("/api/history/{host}", dependencies=[Depends(operator)])
@@ -129,7 +151,10 @@ async def history(host: Host):
 
 @app.websocket("/api/live/{host}")
 async def live(
-    ws: WebSocket, host: str, after: int = Query(default=0, ge=0, le=2**63 - 1)
+    ws: WebSocket,
+    host: str,
+    after: int = Query(default=0, ge=0, le=2**63 - 1),
+    gap_notice: bool = False,
 ):
     await ws.accept()
     try:
@@ -139,7 +164,14 @@ async def live(
             return
         last = after
         while True:
-            for row in await fetch(host, last):
+            if gap_notice:
+                rows, gap = await fetch(host, last, with_gap=True)
+                if gap:
+                    await ws.send_json({"type": "retention_gap", "through": gap})
+                    last = gap
+            else:
+                rows = await fetch(host, last)
+            for row in rows:
                 await ws.send_json(row)
                 last = row["id"]
             try:

@@ -143,6 +143,7 @@ export function Overview({ rows }: { rows: Sample[] }) {
 function Stream({ host, token }: { host: string; token: string }) {
   const [rows, set] = useState<Sample[]>([]);
   const [status, update] = useState("Connecting");
+  const [gap, setGap] = useState(false);
   const [now, tick] = useState(Date.now());
   useEffect(() => {
     const disconnect = connectStream(
@@ -152,6 +153,7 @@ function Stream({ host, token }: { host: string; token: string }) {
         set((prev) => append(prev, row));
       },
       update,
+      () => setGap(true),
     );
     const clock = setInterval(() => tick(Date.now()), 5000);
     return () => {
@@ -170,6 +172,7 @@ function Stream({ host, token }: { host: string; token: string }) {
           <span>Last sample · {new Date(last.ts).toLocaleString()}</span>
         )}
       </footer>
+      {gap && <p role="alert">Some samples were removed before they could be displayed.</p>}
       <Overview rows={rows} />
     </>
   );
