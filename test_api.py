@@ -158,3 +158,40 @@ def test_reconnect_reports_only_confirmed_retention_gap(monkeypatch):
         with client.websocket_connect(f"/api/live/{host}?after={ids[0]}") as ws:
             ws.send_text(op)
             assert ws.receive_json()["id"] == ids[2]
+
+
+def test_initial_live_connection_reports_retention_overtaking_reader(monkeypatch):
+    host = secrets.token_hex(5)
+    op, key = secrets.token_hex(32), secrets.token_hex(32)
+    monkeypatch.setenv("OPERATOR_TOKEN", op)
+    monkeypatch.setenv("AGENTS", json.dumps({host: key}))
+    sample = dict(cpu=1, ram=2, swap=0, disk=3, rx=0, tx=0, processes=[], services=None)
+    with (
+        TestClient(app) as client,
+        psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db,
+    ):
+        first = db.execute(
+            "INSERT INTO samples(host,data) VALUES (%s,%s) RETURNING id",
+            (host, Jsonb(sample)),
+        ).fetchone()[0]
+        # Existing watermark must not warn on the initial load (cursor zero).
+        db.execute(
+            "INSERT INTO retention_watermarks(host,last_deleted) VALUES (%s,%s)",
+            (host, first - 1),
+        )
+        with client.websocket_connect(f"/api/live/{host}?gap_notice=true") as ws:
+            ws.send_text(op)
+            assert ws.receive_json()["id"] == first
+            ids = [
+                row[0]
+                for row in db.execute(
+                    "INSERT INTO samples(host,data) SELECT %s,%s FROM generate_series(1,8641) RETURNING id",
+                    (host, Jsonb(sample)),
+                ).fetchall()
+            ]
+            assert (
+                client.post("/api/samples", headers=auth(key), json=sample).status_code
+                == 201
+            )
+            assert ws.receive_json() == {"type": "retention_gap", "through": ids[1]}
+            assert ws.receive_json()["id"] == ids[2]

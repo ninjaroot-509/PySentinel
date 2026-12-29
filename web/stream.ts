@@ -17,7 +17,7 @@ export function connectStream(
         location.host +
         "/api/live/" +
         host +
-        (last ? "?after=" + last + "&gap_notice=true" : ""),
+        "?gap_notice=true" + (last ? "&after=" + last : ""),
     );
     socket.onopen = () => socket.send(token);
     socket.onmessage = (e) => {
