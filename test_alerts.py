@@ -232,3 +232,72 @@ def test_webhook_retry_schedule_with_controlled_clock(monkeypatch):
         assert db.execute(
             "SELECT count(*) FROM deliveries WHERE rule=%s", (key,)
         ).fetchone() == (0,)
+
+
+def test_retry_deadline_survives_worker_reconnection(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    start = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    key = alerts.Rule(
+        host=secrets.token_hex(6), metric="ram", threshold=85
+    ).model_dump_json()
+    event = {"state": "firing"}
+    calls = []
+
+    def webhook(channel, payload):
+        calls.append((channel, payload))
+        raise httpx.ConnectError("simulated outage")
+
+    monkeypatch.setattr(alerts, "send", webhook)
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        alerts.setup(db)
+        db.execute("DELETE FROM deliveries")
+        db.execute(
+            "INSERT INTO deliveries(rule,channel,payload,due) VALUES (%s,%s,%s,%s)",
+            (key, "webhook", psycopg.types.json.Jsonb(event), start),
+        )
+        assert alerts.dispatch(db, ["webhook"], now=start)
+        due = start + timedelta(seconds=10)
+        assert db.execute(
+            "SELECT attempts,due FROM deliveries WHERE rule=%s", (key,)
+        ).fetchone() == (1, due)
+
+    # A new interpreter reconnects to the same database like a restarted worker.
+    import subprocess
+    import sys
+
+    worker = """
+import os, sys
+from datetime import datetime
+import httpx, psycopg
+import alerts
+
+def webhook(channel, payload):
+    print("attempted", flush=True)
+    raise httpx.ConnectError("simulated outage")
+
+alerts.send = webhook
+with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+    alerts.setup(db)
+    alerts.dispatch(db, ["webhook"], now=datetime.fromisoformat(sys.argv[1]))
+"""
+
+    def run_worker(now):
+        return subprocess.run(
+            [sys.executable, "-c", worker, now.isoformat()],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    assert run_worker(due - timedelta(microseconds=1)) == ""
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        assert db.execute(
+            "SELECT attempts,due FROM deliveries WHERE rule=%s", (key,)
+        ).fetchone() == (1, due)
+    assert run_worker(due).strip() == "attempted"
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        assert db.execute(
+            "SELECT attempts,due FROM deliveries WHERE rule=%s", (key,)
+        ).fetchone() == (2, due + timedelta(seconds=20))
+    assert calls == [("webhook", event)]
