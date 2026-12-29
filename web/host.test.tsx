@@ -68,6 +68,12 @@ test("empty host waits for data and switching hosts clears the old sample", asyn
   });
   expect(JSON.stringify(tree.toJSON())).toContain('"42.0"');
   await act(async () => {
+    Socket.instances[0].onmessage?.({
+      data: JSON.stringify({ type: "retention_gap", through: 2 }),
+    });
+  });
+  expect(JSON.stringify(tree.toJSON())).toContain("Some samples were removed");
+  await act(async () => {
     tree.root.findByType("select").props.onChange({ target: { value: "b" } });
   });
   expect(Socket.instances[0].close).toHaveBeenCalledOnce();

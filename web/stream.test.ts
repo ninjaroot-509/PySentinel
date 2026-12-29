@@ -26,6 +26,7 @@ test("reconnects after a delay and ignores replayed samples", () => {
   vi.stubGlobal("location", { protocol: "https:", host: "example.invalid" });
   vi.stubGlobal("WebSocket", Socket);
   const statuses: string[] = [];
+  const gap = vi.fn();
   let rows: Sample[] = [];
   const stop = connectStream(
     "host1",
@@ -34,6 +35,7 @@ test("reconnects after a delay and ignores replayed samples", () => {
       rows = append(rows, row);
     },
     (status) => statuses.push(status),
+    gap,
   );
   const first = Socket.instances[0];
   expect(first.url).toBe("wss://example.invalid/api/live/host1");
@@ -46,9 +48,11 @@ test("reconnects after a delay and ignores replayed samples", () => {
   expect(Socket.instances).toHaveLength(1);
   vi.advanceTimersByTime(1);
   const second = Socket.instances[1];
-  expect(second.url).toBe("wss://example.invalid/api/live/host1?after=1");
+  expect(second.url).toBe("wss://example.invalid/api/live/host1?after=1&gap_notice=true");
   second.onopen?.();
   expect(second.send).toHaveBeenCalledWith("token");
+  second.onmessage?.({ data: JSON.stringify({ type: "retention_gap", through: 1 }) });
+  expect(gap).toHaveBeenCalledOnce();
   second.onmessage?.({ data: JSON.stringify({ id: 1 }) });
   second.onmessage?.({ data: JSON.stringify({ id: 2 }) });
   expect(rows.map((row) => row.id)).toEqual([1, 2]);

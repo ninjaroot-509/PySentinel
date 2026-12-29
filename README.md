@@ -47,7 +47,9 @@ CPU, RAM, swap and root disk are percentages. RX/TX are cumulative bytes.
 Every ~10 seconds the agent sends the top 25 processes by resident bytes
 and up to 1000 service states (null when unavailable). History returns 360
 samples. On reconnect the dashboard resumes after its last received sample;
-it cannot recover samples already removed by retention. Storage rolls over at
+it cannot recover samples already removed by retention. The dashboard warns
+when a gap is confirmed by retention records created after this version starts.
+Older or manually deleted samples may not be detected. Storage rolls over at
 8640 per host. Remove retired hosts manually
 from the samples table according to your retention policy.
 
