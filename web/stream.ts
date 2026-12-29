@@ -8,17 +8,21 @@ export function connectStream(
 ) {
   let stopped = false,
     timer: number,
-    socket: WebSocket;
+    socket: WebSocket,
+    last = 0;
   function connect() {
     socket = new WebSocket(
       (location.protocol === "https:" ? "wss://" : "ws://") +
         location.host +
         "/api/live/" +
-        host,
+        host +
+        (last ? "?after=" + last : ""),
     );
     socket.onopen = () => socket.send(token);
     socket.onmessage = (e) => {
-      onSample(JSON.parse(e.data));
+      const sample: Sample = JSON.parse(e.data);
+      onSample(sample);
+      last = Math.max(last, sample.id);
       onStatus("Live");
     };
     socket.onclose = (e) => {

@@ -46,6 +46,7 @@ test("reconnects after a delay and ignores replayed samples", () => {
   expect(Socket.instances).toHaveLength(1);
   vi.advanceTimersByTime(1);
   const second = Socket.instances[1];
+  expect(second.url).toBe("wss://example.invalid/api/live/host1?after=1");
   second.onopen?.();
   expect(second.send).toHaveBeenCalledWith("token");
   second.onmessage?.({ data: JSON.stringify({ id: 1 }) });

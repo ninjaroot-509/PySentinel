@@ -4,7 +4,14 @@ import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.security import HTTPBearer
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
@@ -121,14 +128,16 @@ async def history(host: Host):
 
 
 @app.websocket("/api/live/{host}")
-async def live(ws: WebSocket, host: str):
+async def live(
+    ws: WebSocket, host: str, after: int = Query(default=0, ge=0, le=2**63 - 1)
+):
     await ws.accept()
     try:
         token = await asyncio.wait_for(ws.receive_text(), 5)
         if not matches(token, app.state.operator) or host not in app.state.agents:
             await ws.close(1008)
             return
-        last = 0
+        last = after
         while True:
             for row in await fetch(host, last):
                 await ws.send_json(row)
