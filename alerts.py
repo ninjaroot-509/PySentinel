@@ -97,14 +97,14 @@ def send(channel, event):
         smtp.send_message(message)
 
 
-def dispatch(db, channels):
+def dispatch(db, channels, now=None):
     with db.transaction():
         row = db.execute(
             """SELECT id,channel,payload,attempts FROM deliveries d
-            WHERE channel=ANY(%s) AND due<=now() AND NOT EXISTS (
+            WHERE channel=ANY(%s) AND due<=COALESCE(%s::timestamptz, now()) AND NOT EXISTS (
             SELECT 1 FROM deliveries p WHERE p.rule=d.rule AND p.channel=d.channel AND p.id<d.id)
             ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED""",
-            (channels,),
+            (channels, now),
         ).fetchone()
         if not row:
             return False
@@ -115,8 +115,8 @@ def dispatch(db, channels):
             logging.warning("Delivery %s failed (%s)", ident, type(exc).__name__)
             db.execute(
                 """UPDATE deliveries SET attempts=attempts+1,
-                due=now()+%s * interval '1 second' WHERE id=%s""",
-                (min(3600, 10 * 2 ** min(attempts, 9)), ident),
+                due=COALESCE(%s::timestamptz, now())+%s * interval '1 second' WHERE id=%s""",
+                (now, min(3600, 10 * 2 ** min(attempts, 9)), ident),
             )
         else:
             db.execute("DELETE FROM deliveries WHERE id=%s", (ident,))
